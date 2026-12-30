@@ -2,7 +2,7 @@
   import MapView from "./MapView.svelte";
   import Splits from "./Splits.svelte";
   import { app, trackOf, isMine, pickPack, deleteActivity } from "./store.svelte.js";
-  import { bboxOf, bufferBbox } from "./map.js";
+  import { bboxOf } from "./map.js";
   import { derive } from "./stats.js";
   import { fmtDist, fmtDur, fmtPace, fmtDayLong } from "./format.js";
 
@@ -73,11 +73,11 @@
   {#if !pack}
     <p class="small muted" style="margin:8px 0">
       No map for this area yet.
-      <button class="btn small" onclick={() => onmaps(bboxOf(points))}>Get a map</button>
+      <button class="btn small" onclick={() => onmaps()}>Get a map</button>
     </p>
   {:else}
     <p class="small muted" style="margin:8px 0">
-      Map of this area · <button class="btn small" onclick={() => onmaps(bboxOf(points))}>Maps &amp; sharing</button>
+      Map of this area · <button class="btn small" onclick={() => onmaps()}>Maps &amp; sharing</button>
     </p>
   {/if}
 

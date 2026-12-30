@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import {
   bboxOf,
   bboxUnion,
-  bboxContains,
-  bboxAreaKm2,
+  bboxOverlap,
   bufferBbox,
   packId,
   merc,
@@ -14,12 +13,8 @@ import {
   parseOverpass,
   trimPack,
   packBBox,
-  overpassUrl,
-  overpassQuery,
-  turboUrl,
-  geojsonElements,
-  OVERPASS_HOSTS,
-  packSizeEstimate,
+  mapDataUrl,
+  HELPER_URL,
   ROAD_STYLES,
 } from "../src/lib/map.js";
 
@@ -53,17 +48,15 @@ test("a 3 km buffer grows the box by about 3 km on every side", () => {
   assert.ok(Math.abs(dLonM - 3000) < 20, `lon buffer ${dLonM}`);
 });
 
-test("area of a one-degree box near the equator", () => {
-  const km2 = bboxAreaKm2({ minLat: 0, minLon: 0, maxLat: 1, maxLon: 1 });
-  assert.ok(Math.abs(km2 - 12308) < 200, `got ${km2}`);
-});
-
-test("containment decides whether a pack covers a run", () => {
+test("overlap decides whether a pack covers a run", () => {
   const pack = { minLat: 47.9, minLon: 10.9, maxLat: 48.2, maxLon: 11.3 };
-  assert.equal(bboxContains(pack, { minLat: 48, minLon: 11, maxLat: 48.1, maxLon: 11.1 }), true);
-  assert.equal(bboxContains(pack, { minLat: 48, minLon: 11, maxLat: 48.3, maxLon: 11.1 }), false);
+  const run = { minLat: 48, minLon: 11, maxLat: 48.1, maxLon: 11.1 };
+  assert.ok(bboxOverlap(pack, run) > 0.01);
+  assert.equal(bboxOverlap(run, pack), bboxOverlap(pack, run));
+  // a pack that only touches an edge, or misses it, does not count
+  assert.equal(bboxOverlap(pack, { minLat: 48.2, minLon: 11.4, maxLat: 48.3, maxLon: 11.5 }), 0);
+  assert.ok(Math.abs(bboxOverlap(run, { minLat: 48.01, minLon: 11.01, maxLat: 48.02, maxLon: 11.02 }) - 0.0001) < 1e-12);
 });
-
 test("pack ids are stable for the same box and differ for another", () => {
   const a = { minLat: 48.000001, minLon: 11, maxLat: 48.1, maxLon: 11.1 };
   const b = { minLat: 48.000002, minLon: 11, maxLat: 48.1, maxLon: 11.1 };
@@ -177,84 +170,17 @@ test("labels outside the viewBox are dropped", () => {
   assert.equal(placed.length, 0);
 });
 
-test("the overpass link asks for a light pack, not the whole city", () => {
-  const b = bufferBbox({ minLat: 48, minLon: 11, maxLat: 48.1, maxLon: 11.1 }, 3000);
-  const url = overpassUrl(b);
-  assert.ok(url.startsWith(OVERPASS_HOSTS[0] + "?data="));
-  // overpass-api.de 406s any request without a Referer, so it cannot come first
-  assert.ok(!OVERPASS_HOSTS[0].includes("overpass-api.de"));
-  assert.ok(OVERPASS_HOSTS.at(-1).includes("overpass-api.de"));
-  for (const h of OVERPASS_HOSTS) assert.ok(h.startsWith("https://") && h.endsWith("/api/interpreter"));
-
-  const q = overpassQuery(b);
-  assert.ok(q.startsWith("[out:json][timeout:"));
-  assert.match(q, /\[bbox:-?\d+\.\d+,-?\d+\.\d+,-?\d+\.\d+,-?\d+\.\d+\]/);
-  assert.ok(q.includes("out tags geom"));
-  // these were 60 % of the bytes for no pixels at a 6 km wide map
-  assert.ok(!q.includes('["landuse"]'));
-  assert.ok(!q.includes('"service"'));
-  assert.ok(!q.includes('"footway"'));
-  assert.ok(q.includes('way["highway"~"^(motorway|trunk|primary|'));
-  assert.ok(q.includes('node["place"~"^(city|town|village|suburb)$"]'));
-  assert.ok(url.length < 600, `url is ${url.length} chars`);
-
-  const mirror = overpassUrl(b, OVERPASS_HOSTS[1]);
-  assert.ok(mirror.startsWith(OVERPASS_HOSTS[1]));
-  assert.equal(decodeURIComponent(mirror.split("data=")[1]), q);
-});
-
-test("a Turbo GeoJSON export becomes the same layers", () => {
-  const geojson = {
-    type: "FeatureCollection",
-    features: [
-      {
-        type: "Feature",
-        properties: { "@id": "way/1", highway: "primary", name: "Sendlinger Str." },
-        geometry: { type: "LineString", coordinates: [[11.56, 48.13], [11.57, 48.135]] },
-      },
-      {
-        type: "Feature",
-        properties: { natural: "water" },
-        geometry: { type: "Polygon", coordinates: [[[11.56, 48.13], [11.562, 48.13], [11.562, 48.132], [11.56, 48.13]]] },
-      },
-      { type: "Feature", properties: { building: "yes" }, geometry: { type: "LineString", coordinates: [[11.56, 48.13], [11.561, 48.131]] } },
-      { type: "Feature", properties: { place: "suburb", name: "Altstadt" }, geometry: { type: "Point", coordinates: [11.57, 48.137] } },
-      { type: "Feature", properties: { highway: "service" }, geometry: null },
-    ],
-  };
-  const elements = geojsonElements(geojson);
-  const layers = parseOverpass({ elements });
-  assert.equal(layers.roads.length, 1);
-  assert.equal(layers.roads[0].cls, "primary");
-  assert.equal(layers.water.length, 1);
-  assert.deepEqual(layers.labels, [{ lat: 48.137, lon: 11.57, name: "Altstadt", place: "suburb" }]);
-  assert.equal(layers.landuse.length, 0, "a building is not a landuse");
-
-  const { data } = trimPack({ elements });
-  assert.equal(data.elements.filter((e) => e.type === "way").length, 2);
-
-  assert.throws(() => geojsonElements({ type: "Feature" }), /FeatureCollection/);
-});
-
-test("the Turbo link carries the query and asks for it to run", () => {
-  const b = { minLat: 48, minLon: 11, maxLat: 48.1, maxLon: 11.1 };
-  const url = turboUrl(b);
-  assert.ok(url.startsWith("https://overpass-turbo.eu/?Q="));
-  assert.ok(url.endsWith("&R"));
-  assert.equal(decodeURIComponent(url.slice(url.indexOf("Q=") + 2, url.indexOf("&R"))), overpassQuery(b));
-});
-
-test("the download estimate matches real data within a factor of three", () => {
-  // measured: this 45 km2 box of central Munich is 8.0 MB and 1.9 MB trimmed
-  const real = { minLat: 48.1105, minLon: 11.5292, maxLat: 48.1699, maxLon: 11.6216 };
-  const est = packSizeEstimate(real);
-  assert.ok(est.low < 8e6 && est.high > 8e6, `estimate ${est.low}-${est.high}`);
-  assert.ok(bboxAreaKm2(real) > 40 && bboxAreaKm2(real) < 50);
-});
-
-test("size estimate grows with the area", () => {
-  const small = packSizeEstimate({ minLat: 48, minLon: 11, maxLat: 48.02, maxLon: 11.02 });
-  const big = packSizeEstimate({ minLat: 48, minLon: 11, maxLat: 48.2, maxLon: 11.2 });
-  assert.ok(big.low > small.low);
-  assert.ok(small.low < small.high);
+test("the map link carries rectangles, not a query", () => {
+  const a = { minLat: 48.11, minLon: 11.5292, maxLat: 48.1699, maxLon: 11.6216 };
+  const b = { minLat: 52.4, minLon: 13.2, maxLat: 52.55, maxLon: 13.5 };
+  const url = mapDataUrl([a, b]);
+  assert.ok(url.startsWith(HELPER_URL + "?b="));
+  const boxes = new URL(url).searchParams.get("b").split(";").map((p) => p.split(",").map(Number));
+  assert.deepEqual(boxes, [
+    [a.minLat, a.minLon, a.maxLat, a.maxLon],
+    [b.minLat, b.minLon, b.maxLat, b.maxLon],
+  ]);
+  // 100 runs must still fit comfortably in a request line
+  const many = Array.from({ length: 100 }, () => a);
+  assert.ok(mapDataUrl(many).length < 4000, `url is ${mapDataUrl(many).length} chars`);
 });

@@ -9,7 +9,7 @@
 
   let route = $state(read());
   let showImport = $state(false);
-  let mapsFor = $state(null); // {bbox, all} or null
+  let showMaps = $state(false);
 
   function read() {
     const h = location.hash || "#/";
@@ -37,7 +37,7 @@
 <header class="topbar">
   <button class="brand" onclick={() => go("#/")}>Run<span>log</span></button>
   <div class="spacer"></div>
-  <button class="btn small" onclick={() => (mapsFor = { bbox: null })}>Maps</button>
+  <button class="btn small" onclick={() => (showMaps = true)}>Maps</button>
   <button class="btn primary small" onclick={() => (showImport = true)}>+ Run</button>
 </header>
 
@@ -48,7 +48,7 @@
     <ActivityDetail
       id={route.id}
       onback={() => go("#/")}
-      onmaps={(bbox) => (mapsFor = { bbox })}
+      onmaps={() => (showMaps = true)}
     />
   {:else}
     <Board activities={app.list} />
@@ -70,6 +70,6 @@
   />
 {/if}
 
-{#if mapsFor}
-  <MapPackDialog bbox={mapsFor.bbox} onclose={() => (mapsFor = null)} />
+{#if showMaps}
+  <MapPackDialog onclose={() => (showMaps = false)} />
 {/if}

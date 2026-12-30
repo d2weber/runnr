@@ -41,13 +41,6 @@ export function bboxUnion(a, b) {
   };
 }
 
-export function bboxAreaKm2(b) {
-  const midLat = ((b.minLat + b.maxLat) / 2) * (Math.PI / 180);
-  const h = (b.maxLat - b.minLat) * 110.574;
-  const w = (b.maxLon - b.minLon) * 111.32 * Math.cos(midLat);
-  return Math.abs(w * h);
-}
-
 /** Grow a bbox by `meters` on every side. */
 export function bufferBbox(b, meters) {
   const midLat = ((b.minLat + b.maxLat) / 2) * (Math.PI / 180);
@@ -61,13 +54,11 @@ export function bufferBbox(b, meters) {
   };
 }
 
-export function bboxContains(outer, inner) {
-  return (
-    outer.minLat <= inner.minLat &&
-    outer.maxLat >= inner.maxLat &&
-    outer.minLon <= inner.minLon &&
-    outer.maxLon >= inner.maxLon
-  );
+/** Overlap area of two bboxes, 0 when they do not touch. */
+export function bboxOverlap(a, b) {
+  const h = Math.min(a.maxLat, b.maxLat) - Math.max(a.minLat, b.minLat);
+  const w = Math.min(a.maxLon, b.maxLon) - Math.max(a.minLon, b.minLon);
+  return h > 0 && w > 0 ? h * w : 0;
 }
 
 /** Stable key for a pack: the bbox rounded to ~1 m. */
@@ -201,78 +192,6 @@ export function parseOverpass(json) {
   return layers;
 }
 
-export function osmXmlElements(text) {
-  const doc = new DOMParser().parseFromString(text, "application/xml");
-  if (doc.querySelector("parsererror")) throw new Error("That OSM file could not be read.");
-  const nodes = new Map();
-  for (const n of doc.querySelectorAll("node")) {
-    nodes.set(n.getAttribute("id"), { lat: Number(n.getAttribute("lat")), lon: Number(n.getAttribute("lon")) });
-  }
-  const readTags = (el) => {
-    const tags = {};
-    for (const tag of el.querySelectorAll("tag")) tags[tag.getAttribute("k")] = tag.getAttribute("v");
-    return tags;
-  };
-  const elements = [];
-  for (const n of doc.querySelectorAll("node")) {
-    const tags = readTags(n);
-    if (PLACES.has(tags.place) && tags.name) {
-      elements.push({ type: "node", lat: Number(n.getAttribute("lat")), lon: Number(n.getAttribute("lon")), tags });
-    }
-  }
-  for (const w of doc.querySelectorAll("way")) {
-    const geometry = [];
-    for (const nd of w.querySelectorAll("nd")) {
-      const p = nodes.get(nd.getAttribute("ref"));
-      if (p) geometry.push(p);
-    }
-    if (geometry.length > 1) elements.push({ type: "way", tags: readTags(w), geometry });
-  }
-  return elements;
-}
-
-/**
- * Overpass Turbo's GeoJSON export (or any FeatureCollection) -> elements.
- * Turbo is the one route that always works: its own page fetches with a
- * Referer, which a link tapped in a chat cannot send.
- */
-export function geojsonElements(json) {
-  if (!json || json.type !== "FeatureCollection" || !Array.isArray(json.features)) {
-    throw new Error("That file is not a GeoJSON FeatureCollection.");
-  }
-  const elements = [];
-  for (const feature of json.features) {
-    const g = feature && feature.geometry;
-    if (!g) continue;
-    const tags = feature.properties || {};
-    if (g.type === "Point") {
-      if (PLACES.has(tags.place) && tags.name && Number.isFinite(g.coordinates[1])) {
-        elements.push({ type: "node", lat: g.coordinates[1], lon: g.coordinates[0], tags: { place: tags.place, name: tags.name } });
-      }
-      continue;
-    }
-    const rings =
-      g.type === "LineString"
-        ? [g.coordinates] // one line: wrap it so every branch yields rings
-        : g.type === "MultiLineString"
-          ? g.coordinates
-          : g.type === "Polygon"
-            ? g.coordinates
-            : g.type === "MultiPolygon"
-              ? g.coordinates.flat()
-              : null;
-    if (!Array.isArray(rings)) continue;
-    for (const ring of rings) {
-      if (!Array.isArray(ring)) continue;
-      const geometry = ring
-        .filter((c) => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]))
-        .map((c) => ({ lon: c[0], lat: c[1] }));
-      if (geometry.length > 1) elements.push({ type: "way", tags, geometry });
-    }
-  }
-  return elements;
-}
-
 export function packBBox(data) {
   let b = null;
   for (const el of data.elements) {
@@ -302,61 +221,17 @@ export function trimPack(json) {
   return { data: { elements }, layers };
 }
 
-export function overpassUrl(b, host = OVERPASS_HOSTS[0]) {
-  return `${host}?data=${encodeURIComponent(overpassQuery(b))}`;
-}
+// The app cannot fetch, so a hosted page makes the request. That also gives it
+// a Referer: overpass-api.de answers 406 to links tapped in a chat, which send
+// none (see README). The page rebuilds the query from the rectangles below.
+export const HELPER_URL = "https://d2weber.github.io/runnr/";
 
-/**
- * Mirrors first, on purpose. Since 19 April 2026 overpass-api.de answers 406
- * Not Acceptable before it reads the query, unless the client sends either a
- * Referer or a User-Agent that names an application with a contact URL. A link
- * tapped in a chat app does neither (browser UA, no Referer, and a link cannot
- * add headers), so it always gets 406 there — verified with curl:
- *
- *   curl (default UA)                     -> 406
- *   -A "<browser UA>", no Referer         -> 406
- *   -A "<browser UA>" -e <any url>        -> 200
- *   -A "runlog/1.0 (+https://...)"        -> 200
- *
- * The mirrors serve the same data and have no such rule, so they come first;
- * overpass-api.de stays last, for people who open the link from a page.
- */
-export const OVERPASS_HOSTS = [
-  "https://overpass.private.coffee/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-  "https://overpass-api.de/api/interpreter",
-];
-
-// Roads that are visible at a 6 km wide map. Footways, paths and service roads
-// are sub-pixel at that scale and were 60 % of the bytes in a city test.
-const ROAD_CLASSES = "motorway|trunk|primary|secondary|tertiary|residential|unclassified";
-
-/**
- * One rectangle, no identity. Kept deliberately lean: asking for every landuse
- * polygon as well is ~32 MB for a 8 km² area, which no public instance serves.
- */
-export function overpassQuery(b) {
-  const box = `${b.minLat.toFixed(4)},${b.minLon.toFixed(4)},${b.maxLat.toFixed(4)},${b.maxLon.toFixed(4)}`;
-  return (
-    `[out:json][timeout:60][bbox:${box}];(` +
-    `way["highway"~"^(${ROAD_CLASSES})$"];` +
-    `way["waterway"];` +
-    `way["natural"="water"];` +
-    `way["leisure"="park"];` +
-    `node["place"~"^(city|town|village|suburb)$"];` +
-    // `tags geom` instead of `geom`: same geometry, none of the version/user
-    // metadata we throw away, ~11 % fewer bytes to render in a phone browser.
-    `);out tags geom;`
-  );
-}
-
-/** Overpass Turbo with the query preloaded and run — works where the raw link cannot. */
-export function turboUrl(b) {
-  return `https://overpass-turbo.eu/?Q=${encodeURIComponent(overpassQuery(b))}&R`;
-}
-
-/** Estimated download size range in bytes for a bbox (measured on real data). */
-export function packSizeEstimate(b) {
-  const km2 = bboxAreaKm2(b);
-  return { low: Math.round(km2 * 120 * 1024), high: Math.round(km2 * 400 * 1024) };
+/** One link for every run: rectangles only, ~30 chars each. */
+export function mapDataUrl(boxes) {
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const b = boxes
+    .map((x) => [clamp(x.minLat, -90, 90), clamp(x.minLon, -180, 180), clamp(x.maxLat, -90, 90), clamp(x.maxLon, -180, 180)])
+    .map((n) => n.map((v) => v.toFixed(4)).join(","))
+    .join(";");
+  return `${HELPER_URL}?b=${b}`;
 }

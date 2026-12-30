@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Runlog maps</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        padding: 24px 18px 40px;
+        background: #101418;
+        color: #e8ecf1;
+        font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main { max-width: 34em; margin: 0 auto; }
+      h1 { font-size: 22px; margin: 0 0 4px; }
+      h1 span { color: #ff7a45; }
+      p { margin: 0 0 14px; }
+      .muted { color: #99a2ad; font-size: 14px; }
+      .btn {
+        display: inline-block;
+        padding: 10px 16px;
+        border: 1px solid #39414b;
+        border-radius: 8px;
+        background: #1a2027;
+        color: inherit;
+        font: inherit;
+        text-decoration: none;
+        cursor: pointer;
+      }
+      .primary { background: #ff7a45; border-color: #ff7a45; color: #14181d; font-weight: 600; }
+      .error { color: #ff8f7a; white-space: pre-wrap; word-break: break-word; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Run<span>log</span> maps</h1>
+      <p class="muted">This page fetches street data from OpenStreetMap for the areas in your link and saves it as one file.</p>
+
+      <p id="status">Starting…</p>
+      <p id="error" class="error" hidden></p>
+      <p id="done" hidden>
+        <a id="save" class="btn primary" download>Download the map file</a>
+      </p>
+      <p id="note" class="muted" hidden>Now open Runlog, tap <b>Maps</b> and then <b>Load map file</b>.</p>
+      <p class="muted">Map data © OpenStreetMap contributors, ODbL.</p>
+      <noscript><p class="error">This page needs JavaScript to fetch the map data.</p></noscript>
+    </main>
+
+    <script type="module">
+      import { parseBoxes, overpassQuery } from "./query.js";
+
+      const ENDPOINT = "https://overpass-api.de/api/interpreter";
+      const statusEl = document.getElementById("status");
+      const errorEl = document.getElementById("error");
+      const doneEl = document.getElementById("done");
+      const noteEl = document.getElementById("note");
+      const saveEl = document.getElementById("save");
+
+      const say = (text) => {
+        statusEl.hidden = false;
+        statusEl.textContent = text;
+      };
+      const fail = (text) => {
+        statusEl.hidden = true;
+        errorEl.hidden = false;
+        errorEl.textContent = text;
+      };
+      const bytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+      async function run() {
+        let boxes;
+        try {
+          boxes = parseBoxes(new URLSearchParams(location.search).get("b"));
+        } catch (e) {
+          fail(e.message);
+          return;
+        }
+
+        say(`Asking OpenStreetMap for ${boxes.length} area${boxes.length === 1 ? "" : "s"}… this can take a moment.`);
+        let res;
+        try {
+          // POST keeps the query out of the URL and is a simple request, so no preflight.
+          res = await fetch(ENDPOINT, { method: "POST", body: new URLSearchParams({ data: overpassQuery(boxes) }) });
+        } catch {
+          fail("Could not reach the map server. Check the connection and reload this page.");
+          return;
+        }
+        if (!res.ok) {
+          fail((await res.text()).slice(0, 400) || `The map server answered ${res.status}.`);
+          return;
+        }
+
+        const text = await res.text();
+        let json;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          fail("The map server did not answer with map data. Try again in a minute.");
+          return;
+        }
+        if (!Array.isArray(json.elements) || !json.elements.length) {
+          fail(json.remark || "The map server returned no streets, water or places for these areas.");
+          return;
+        }
+
+        // the app imports both, but gz keeps the file small on the phone
+        const plain = new Blob([text], { type: "application/json" });
+        let blob = plain;
+        let name = "runlog-map.json";
+        if (typeof CompressionStream !== "undefined") {
+          const gz = plain.stream().pipeThrough(new CompressionStream("gzip"));
+          blob = new Blob([await new Response(gz).arrayBuffer()], { type: "application/gzip" });
+          name = "runlog-map.json.gz";
+        }
+
+        saveEl.href = URL.createObjectURL(blob);
+        saveEl.download = name;
+        saveEl.textContent = `Save ${name} (${bytes(blob.size)})`;
+        statusEl.hidden = true;
+        doneEl.hidden = false;
+        noteEl.hidden = false;
+        // browsers may block a script-started download; the button above is the fallback
+        saveEl.click();
+      }
+
+      run();
+    </script>
+  </body>
+</html>

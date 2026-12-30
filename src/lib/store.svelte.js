@@ -1,5 +1,5 @@
 // Owns the update log, identity, and the local map-pack store.
-import { bufferBbox, packId, packBBox, parseOverpass, osmXmlElements, geojsonElements, trimPack } from "./map.js";
+import { bboxOverlap, bufferBbox, packId, packBBox, parseOverpass, trimPack } from "./map.js";
 import { fmtDist, fmtDur } from "./format.js";
 import { decodeTrack } from "./gpx.js";
 
@@ -191,17 +191,15 @@ export async function packLayers(id) {
   return value;
 }
 
+/** The saved pack that covers the most of this run's rectangle. */
 export function pickPack(bbox) {
   let best = null;
-  let bestArea = -1;
+  let bestOverlap = 0;
   for (const p of app.packs) {
     if (!p.bbox) continue;
-    const contains =
-      p.bbox.minLat <= bbox.minLat && p.bbox.maxLat >= bbox.maxLat && p.bbox.minLon <= bbox.minLon && p.bbox.maxLon >= bbox.maxLon;
-    if (!contains) continue;
-    const area = (p.bbox.maxLat - p.bbox.minLat) * (p.bbox.maxLon - p.bbox.minLon);
-    if (area > bestArea) {
-      bestArea = area;
+    const overlap = bboxOverlap(p.bbox, bbox);
+    if (overlap > bestOverlap) {
+      bestOverlap = overlap;
       best = p;
     }
   }
@@ -213,26 +211,20 @@ export async function importPack(file) {
   let text;
   if (buf[0] === 0x1f && buf[1] === 0x8b) {
     // a map another member shared from their phone
-    if (typeof DecompressionStream === "undefined") throw new Error("This client cannot read a compressed map — ask for the .json version.");
+    if (typeof DecompressionStream === "undefined") throw new Error("This client cannot read a compressed map — load a plain .json map instead.");
     const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
     text = await new Response(stream).text();
   } else {
     text = new TextDecoder().decode(buf);
   }
-  let elements;
-  if (text.trimStart().startsWith("<")) {
-    elements = osmXmlElements(text);
-  } else {
-    let json;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new Error("That file is not a map export.");
-    }
-    if (Array.isArray(json.elements)) elements = json.elements;
-    else if (json.type === "FeatureCollection") elements = geojsonElements(json);
-    else throw new Error("That file is not an Overpass or GeoJSON export.");
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error("That file is not a map export.");
   }
+  if (!Array.isArray(json.elements)) throw new Error("That file is not an Overpass JSON export.");
+  const elements = json.elements;
   const layers = parseOverpass({ elements });
   if (!layers.roads.length && !layers.water.length && !layers.landuse.length && !layers.labels.length) {
     throw new Error("No streets, water or places in that file.");
@@ -251,8 +243,9 @@ export async function importPack(file) {
   }
   const owned = packBBox(data);
   if (!owned) throw new Error("No coordinates in that file.");
-  // shortcut: coverage uses the drawn extent + 300 m, so an edge-of-pack run
-  // still gets a map; at worst it shows a blank margin.
+  // shortcut: a run uses the pack it overlaps most, not one that fully covers
+  // it, so a run at the edge of a downloaded area draws a partly blank map.
+  // upgrade: store the requested rectangles on the record and compare those.
   const bbox = bufferBbox(owned, 300);
   const record = { id: packId(bbox), bbox, at: Date.now(), src: "overpass", bytes: raw.byteLength, gz, blob };
 
